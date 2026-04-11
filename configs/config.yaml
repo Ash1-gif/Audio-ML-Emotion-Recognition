@@ -1,0 +1,186 @@
+# =============================================
+# Audio ML Emotion Recognition - Config
+# =============================================
+
+project:
+  name: "audio-ml-emotion-recognition"
+  version: "1.0.0"
+  seed: 42
+
+# ─────────────── Data ───────────────
+data:
+  raw_dir: "data/raw"
+  processed_dir: "data/processed"
+  metadata_path: "data/metadata.csv"
+  datasets:
+    - name: "RAVDESS"
+      url: "https://zenodo.org/record/1188976"
+      emotions: [neutral, calm, happy, sad, angry, fearful, disgust, surprised]
+    - name: "CREMA-D"
+      url: "https://github.com/CheyneyComputerScience/CREMA-D"
+      emotions: [neutral, happy, sad, angry, fearful, disgust]
+
+  # Unified emotion label mapping
+  label_map:
+    neutral: 0
+    happy: 1
+    sad: 2
+    angry: 3
+    fearful: 4
+    disgust: 5
+    calm: 6
+    surprised: 7
+
+  # Class names for inference display
+  class_names: [neutral, happy, sad, angry, fearful, disgust, calm, surprised]
+
+  train_ratio: 0.70
+  val_ratio: 0.15
+  test_ratio: 0.15
+
+# ─────────────── Audio ───────────────
+audio:
+  sample_rate: 16000          # Target sample rate (Hz)
+  max_duration: 5.0           # Max clip length (seconds)
+  min_duration: 0.5           # Min clip length (seconds)
+  channels: 1                 # Mono
+
+# ─────────────── Acoustic Features ───────────────
+acoustic_features:
+  n_mfcc: 40
+  n_mels: 128
+  n_fft: 1024
+  hop_length: 512
+  win_length: 1024
+  fmin: 20
+  fmax: 8000
+  include_delta: true
+  include_delta_delta: true
+  include_pitch: true
+  include_energy: true
+  include_zcr: true
+  include_spectral: true       # centroid, bandwidth, rolloff, contrast
+  include_chroma: true
+
+# ─────────────── wav2vec2 ───────────────
+wav2vec2:
+  model_name: "facebook/wav2vec2-base-960h"
+  layer_index: -1              # Which transformer layer to extract (-1 = last)
+  pooling_strategy: "mean"     # mean | cls | max
+  batch_size: 16
+  device: "auto"               # auto | cpu | cuda | mps
+
+# ─────────────── HuBERT ───────────────
+hubert:
+  model_name: "facebook/hubert-base-ls960"
+  layer_index: -1
+  pooling_strategy: "mean"
+  batch_size: 16
+  device: "auto"
+
+# ─────────────── Models ───────────────
+models:
+  baseline_svm:
+    kernel: "rbf"
+    C: 10.0
+    gamma: "scale"
+    class_weight: "balanced"
+
+  baseline_rf:
+    n_estimators: 200
+    max_depth: null
+    min_samples_leaf: 2
+    class_weight: "balanced"
+    n_jobs: -1
+
+  mlp_classifier:
+    hidden_dims: [512, 256, 128]
+    dropout: 0.3
+    activation: "relu"
+    batch_norm: true
+
+  cnn_classifier:
+    conv_channels: [32, 64, 128]
+    kernel_size: 3
+    pool_size: 2
+    fc_dims: [256, 128]
+    dropout: 0.4
+
+  transformer_classifier:
+    d_model: 256
+    n_heads: 8
+    n_layers: 4
+    ffn_dim: 512
+    dropout: 0.1
+    max_seq_len: 512
+
+# ─────────────── Training ───────────────
+training:
+  batch_size: 32
+  num_epochs: 50
+  optimizer:
+    name: "adamw"
+    lr: 0.001
+    weight_decay: 0.01
+    betas: [0.9, 0.999]
+  scheduler:
+    name: "cosine_annealing"
+    T_max: 50
+    eta_min: 1e-6
+  early_stopping:
+    patience: 10
+    min_delta: 0.001
+    monitor: "val_f1"
+  gradient_clipping: 1.0
+  mixed_precision: true
+  label_smoothing: 0.1
+
+# ─────────────── Experiments ───────────────
+experiments:
+  baseline:
+    use_acoustic: true
+    use_embeddings: false
+    model: "svm"
+
+  wav2vec_only:
+    use_acoustic: false
+    use_embeddings: true
+    embedding_model: "wav2vec2"
+    model: "mlp_classifier"
+
+  hubert_only:
+    use_acoustic: false
+    use_embeddings: true
+    embedding_model: "hubert"
+    model: "mlp_classifier"
+
+  hybrid:
+    use_acoustic: true
+    use_embeddings: true
+    embedding_model: "wav2vec2"
+    model: "transformer_classifier"
+    fusion_strategy: "concatenation"  # concatenation | attention | gating
+
+# ─────────────── Evaluation ───────────────
+evaluation:
+  metrics: [accuracy, f1_macro, f1_weighted, precision, recall]
+  confusion_matrix: true
+  per_class_report: true
+  noise_robustness:
+    enabled: true
+    snr_levels: [20, 10, 5, 0, -5]  # dB
+    noise_types: [white, pink, babble]
+
+# ─────────────── Logging & Outputs ───────────────
+logging:
+  level: "INFO"
+  log_dir: "outputs/logs"
+  use_mlflow: true
+  mlflow_tracking_uri: "mlruns"
+  use_wandb: false
+
+outputs:
+  plots_dir: "outputs/plots"
+  results_dir: "outputs/results"
+  models_dir: "models/saved_models"
+  checkpoints_dir: "models/checkpoints"
