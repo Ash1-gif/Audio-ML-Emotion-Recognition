@@ -24,8 +24,11 @@ from src.features.wav2vec_features import EmbeddingExtractor
 from src.models.classifier import HybridClassifier
 from src.models.train import Trainer, make_hybrid_dataloader
 from src.models.evaluate import (
-    compute_metrics, plot_confusion_matrix, plot_training_history,
-    evaluate_noise_robustness, plot_noise_robustness,
+    compute_metrics,
+    plot_confusion_matrix,
+    plot_training_history,
+    evaluate_noise_robustness,
+    plot_noise_robustness,
     print_metrics,
 )
 from src.utils.config import get_config
@@ -47,8 +50,8 @@ def run(config_path: str = "configs/config.yaml") -> dict:
 
     # ── 1. Load & split data ──
     df = load_all_datasets(
-        ravdess_dir=Path(config.data.raw_dir) / "RAVDESS",
-        cremad_dir=Path(config.data.raw_dir) / "CREMA-D",
+        ravdess_dir=Path(config.data.raw_dir),
+        cremad_dir=Path(config.data.raw_dir),
         metadata_cache=config.data.metadata_path,
     )
     train_df, val_df, test_df = train_val_test_split(df, speaker_independent=True)
@@ -62,7 +65,9 @@ def run(config_path: str = "configs/config.yaml") -> dict:
         waves, labels = [], []
         aug = augmentor if augment else None
         for _, row in subset_df.iterrows():
-            w = preprocess(row["path"], target_sr=sr, max_duration=max_dur, augmentor=aug)
+            w = preprocess(
+                row["path"], target_sr=sr, max_duration=max_dur, augmentor=aug
+            )
             if w is not None:
                 waves.append(w)
                 labels.append(row["emotion_id"])
@@ -76,8 +81,11 @@ def run(config_path: str = "configs/config.yaml") -> dict:
     # ── 3. Extract acoustic features ──
     acfg = config.acoustic_features
     acoustic_extractor = AcousticFeatureExtractor(
-        sr=sr, n_mfcc=acfg.n_mfcc, n_mels=acfg.n_mels,
-        n_fft=acfg.n_fft, hop_length=acfg.hop_length,
+        sr=sr,
+        n_mfcc=acfg.n_mfcc,
+        n_mels=acfg.n_mels,
+        n_fft=acfg.n_fft,
+        hop_length=acfg.hop_length,
         include_delta=acfg.include_delta,
         include_delta_delta=acfg.include_delta_delta,
         include_pitch=acfg.include_pitch,
@@ -94,6 +102,7 @@ def run(config_path: str = "configs/config.yaml") -> dict:
 
     # Normalize acoustic features
     from sklearn.preprocessing import StandardScaler
+
     scaler = StandardScaler()
     A_train = scaler.fit_transform(A_train)
     A_val = scaler.transform(A_val)
@@ -132,7 +141,9 @@ def run(config_path: str = "configs/config.yaml") -> dict:
         fusion_strategy=hybrid_cfg.fusion_strategy,
     )
     total_params = sum(p.numel() for p in model.parameters())
-    logger.info(f"HybridClassifier: {total_params:,} parameters | fusion={hybrid_cfg.fusion_strategy}")
+    logger.info(
+        f"HybridClassifier: {total_params:,} parameters | fusion={hybrid_cfg.fusion_strategy}"
+    )
 
     # ── 6. Train ──
     train_loader = make_hybrid_dataloader(
@@ -143,7 +154,9 @@ def run(config_path: str = "configs/config.yaml") -> dict:
     )
 
     trainer = Trainer(
-        model, config, device,
+        model,
+        config,
+        device,
         output_dir=f"{config.outputs.models_dir}/hybrid_checkpoints",
     )
     history = trainer.fit(train_loader, val_loader, hybrid=True)
@@ -171,7 +184,9 @@ def run(config_path: str = "configs/config.yaml") -> dict:
     # ── 8. Plots ──
     out_plots = config.outputs.plots_dir
     plot_confusion_matrix(
-        y_test, y_pred, class_names,
+        y_test,
+        y_pred,
+        class_names,
         output_path=f"{out_plots}/hybrid_cm.png",
         title="Hybrid Model Confusion Matrix",
     )
@@ -186,7 +201,8 @@ def run(config_path: str = "configs/config.yaml") -> dict:
             acfeats = np.array([acoustic_extractor(w) for w in waves], dtype=np.float32)
             acfeats = scaler.transform(acfeats)
             emb_extractor_tmp = EmbeddingExtractor(
-                model_name=emb_cfg.model_name, model_type="wav2vec2",
+                model_name=emb_cfg.model_name,
+                model_type="wav2vec2",
                 layer_index=emb_cfg.layer_index,
             )
             embs = emb_extractor_tmp(waves)
@@ -200,8 +216,10 @@ def run(config_path: str = "configs/config.yaml") -> dict:
             return logits.argmax(1).cpu().numpy()
 
         noise_df = evaluate_noise_robustness(
-            model, predict_fn,
-            X_test_raw[:200], y_test[:200],  # Subset for speed
+            model,
+            predict_fn,
+            X_test_raw[:200],
+            y_test[:200],  # Subset for speed
             snr_levels=list(config.evaluation.noise_robustness.snr_levels),
             output_path=f"{config.outputs.results_dir}/noise_robustness.csv",
         )

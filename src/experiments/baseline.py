@@ -1,135 +1,124 @@
-"""
-Baseline experiment: classical ML on acoustic features only.
-
-Pipeline:
-  1. Load metadata → split train/val/test
-  2. Preprocess audio
-  3. Extract acoustic features (MFCC, pitch, spectral, etc.)
-  4. Train SVM & Random Forest
-  5. Evaluate and log metrics
-"""
-
-import logging
-from pathlib import Path
-
+import os
+import yaml
 import numpy as np
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.preprocessing import StandardScaler
 from sklearn.svm import SVC
+from sklearn.metrics import accuracy_score, f1_score, classification_report
+from sklearn.preprocessing import StandardScaler
+import joblib
+import time
 
-from src.data.loader import load_all_datasets, train_val_test_split
-from src.data.preprocessing import preprocess
-from src.features.acoustic_features import AcousticFeatureExtractor, batch_extract
-from src.models.classifier import SKLearnWrapper
-from src.models.evaluate import compute_metrics, plot_confusion_matrix, print_metrics
 from src.utils.config import get_config
-from src.utils.logger import setup_logging
+from src.utils.log import setup_logging
+from src.data.loader import load_all_datasets, train_val_test_split
+from src.features.acoustic_features import batch_extract
+import logging
 
 logger = logging.getLogger(__name__)
+
+
+def train_model(X_train, y_train):
+    """
+    Train SVM on acoustic features
+    """
+    logger.info("Training SVM classifier...")
+    scaler = StandardScaler()
+    X_train_scaled = scaler.fit_transform(X_train)
+
+    model = SVC(kernel="rbf", C=1.0, gamma="scale", probability=True, random_state=42)
+    model.fit(X_train_scaled, y_train)
+
+    return model, scaler
+
+
+def evaluate_model(model, scaler, X_test, y_test):
+    """
+    Evaluate model and return metrics
+    """
+    X_test_scaled = scaler.transform(X_test)
+    y_pred = model.predict(X_test_scaled)
+
+    acc = accuracy_score(y_test, y_pred)
+    f1_macro = f1_score(y_test, y_pred, average="macro")
+    f1_weighted = f1_score(y_test, y_pred, average="weighted")
+
+    logger.info(f"Accuracy: {acc:.4f}")
+    logger.info(f"F1 Macro: {f1_macro:.4f}")
+    logger.info(f"F1 Weighted: {f1_weighted:.4f}")
+    logger.info("\nClassification Report:\n" + classification_report(y_test, y_pred))
+
+    return {"accuracy": acc, "f1_macro": f1_macro, "f1_weighted": f1_weighted}
 
 
 def run(config_path: str = "configs/config.yaml") -> dict:
     """
     Run the baseline acoustic-features experiment.
-
-    Returns:
-        Dict of evaluation metrics on the test set.
     """
+    # Load config manually for max_samples
+    with open(config_path) as f:
+        cfg = yaml.safe_load(f)
+
     config = get_config(config_path)
     setup_logging(config.logging.level, config.logging.log_dir)
     logger.info("=== Baseline Experiment (Acoustic Features Only) ===")
 
-    # ── 1. Load data ──
-    df = load_all_datasets(
-        ravdess_dir=Path(config.data.raw_dir) / "RAVDESS",
-        cremad_dir=Path(config.data.raw_dir) / "CREMA-D",
-        metadata_cache=config.data.metadata_path,
-    )
-    train_df, val_df, test_df = train_val_test_split(df, speaker_independent=True)
+    # Load data
+    start_time = time.time()
+    df = load_all_datasets(config.data.raw_dir)
+    train_df, val_df, test_df = train_val_test_split(df)
+    train_files = train_df.path.tolist()
+    val_files = val_df.path.tolist()
+    test_files = test_df.path.tolist()
 
-    # ── 2. Preprocess audio ──
-    sr = config.audio.sample_rate
-    max_dur = config.audio.max_duration
-
-    def _load_waveforms(subset_df):
-        waveforms, labels = [], []
-        for _, row in subset_df.iterrows():
-            w = preprocess(row["path"], target_sr=sr, max_duration=max_dur)
-            if w is not None:
-                waveforms.append(w)
-                labels.append(row["emotion_id"])
-        return waveforms, np.array(labels, dtype=np.int64)
-
-    logger.info("Loading train waveforms...")
-    X_train_raw, y_train = _load_waveforms(train_df)
-    logger.info("Loading val waveforms...")
-    X_val_raw, y_val = _load_waveforms(val_df)
-    logger.info("Loading test waveforms...")
-    X_test_raw, y_test = _load_waveforms(test_df)
-
-    # ── 3. Extract acoustic features ──
-    acfg = config.acoustic_features
-    extractor = AcousticFeatureExtractor(
-        sr=sr,
-        n_mfcc=acfg.n_mfcc,
-        n_mels=acfg.n_mels,
-        n_fft=acfg.n_fft,
-        hop_length=acfg.hop_length,
-        include_delta=acfg.include_delta,
-        include_delta_delta=acfg.include_delta_delta,
-        include_pitch=acfg.include_pitch,
-        include_spectral=acfg.include_spectral,
-        include_chroma=acfg.include_chroma,
-        include_energy=acfg.include_energy,
-        include_zcr=acfg.include_zcr,
-    )
-
-    logger.info("Extracting acoustic features...")
-    X_train = batch_extract(X_train_raw, sr=sr, n_jobs=4)
-    X_val = batch_extract(X_val_raw, sr=sr, n_jobs=4)
-    X_test = batch_extract(X_test_raw, sr=sr, n_jobs=4)
-    logger.info(f"Feature shape: {X_train.shape}")
-
-    # ── 4. Scale features ──
-    scaler = StandardScaler()
-    X_train = scaler.fit_transform(X_train)
-    X_val = scaler.transform(X_val)
-    X_test = scaler.transform(X_test)
-
-    # ── 5. Train models ──
-    results = {}
-
-    for model_name, clf in [
-        ("SVM", SVC(C=10.0, kernel="rbf", gamma="scale", class_weight="balanced", probability=True)),
-        ("RandomForest", RandomForestClassifier(n_estimators=200, class_weight="balanced", n_jobs=-1)),
-    ]:
-        logger.info(f"Training {model_name}...")
-        wrapper = SKLearnWrapper(clf)
-        wrapper.fit(X_train, y_train)
-
-        test_preds = wrapper.predict(X_test)
-        test_proba = None
-        try:
-            test_proba = wrapper.predict_proba(X_test)
-        except NotImplementedError:
-            pass
-
-        class_names = config.data.class_names
-        metrics = compute_metrics(y_test, test_preds, test_proba, class_names)
-        print_metrics(metrics, title=f"{model_name} Test Metrics")
-        results[model_name] = metrics
-
-        # Save confusion matrix
-        plot_confusion_matrix(
-            y_test, test_preds, class_names,
-            output_path=f"{config.outputs.plots_dir}/baseline_{model_name.lower()}_cm.png",
+    # FORCED SUBSET FOR TESTING - Uses max_samples from config.yaml
+    max_samples = cfg.get("data", {}).get("max_samples", None)
+    if max_samples:
+        max_samples = int(max_samples)
+        train_files = train_files[: int(max_samples * 0.7)]
+        val_files = val_files[: int(max_samples * 0.15)]
+        test_files = test_files[: int(max_samples * 0.15)]
+        logger.info(
+            f"Using subset: train={len(train_files)}, val={len(val_files)}, test={len(test_files)}"
         )
 
-        # Save model
-        save_path = f"{config.outputs.models_dir}/baseline_{model_name.lower()}.joblib"
-        wrapper.save(save_path)
+    logger.info("Loading train waveforms and extracting features...")
+    X_train, y_train = batch_extract(train_files, config.audio.sample_rate)
 
-    return results
+    logger.info("Loading val waveforms and extracting features...")
+    X_val, y_val = batch_extract(val_files, config.audio.sample_rate)
+
+    logger.info("Loading test waveforms and extracting features...")
+    X_test, y_test = batch_extract(test_files, config.audio.sample_rate)
+
+    # Combine train + val for final training
+    X_train_full = np.vstack([X_train, X_val])
+    y_train_full = np.hstack([y_train, y_val])
+
+    # Train
+    model, scaler = train_model(X_train_full, y_train_full)
+
+    # Save model
+    os.makedirs("outputs/models", exist_ok=True)
+    joblib.dump(model, "outputs/models/baseline_svm.joblib")
+    joblib.dump(scaler, "outputs/models/baseline_scaler.joblib")
+    logger.info("Saved model to outputs/models/baseline_svm.joblib")
+
+    # Evaluate
+    logger.info("Evaluating on test set...")
+    metrics = evaluate_model(model, scaler, X_test, y_test)
+
+    end_time = time.time()
+    logger.info(f"Total time: {end_time - start_time:.2f} seconds")
+
+    # Print final table
+    print("\n" + "=" * 65)
+    print(f"{'Experiment':<20} {'Accuracy':<10} {'F1 Macro':<10} {'F1 Weighted':<12}")
+    print("-" * 65)
+    print(
+        f"{'baseline':<20} {metrics['accuracy']:<10.4f} {metrics['f1_macro']:<10.4f} {metrics['f1_weighted']:<12.4f}"
+    )
+    print("=" * 65 + "\n")
+
+    return metrics
 
 
 if __name__ == "__main__":

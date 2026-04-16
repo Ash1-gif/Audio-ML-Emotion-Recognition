@@ -1,10 +1,53 @@
-# Python-generated files
+# Python
 __pycache__/
-*.py[oc]
-build/
+*.py[cod]
+*.egg-info/
+*.egg
 dist/
-wheels/
-*.egg-info
+build/
+.venv/
+venv/
+env/
 
-# Virtual environments
-.venv
+# Data — do not commit raw audio or processed arrays
+data/raw/
+data/processed/
+data/metadata.csv
+
+# Model checkpoints — often large
+models/saved_models/
+models/checkpoints/
+
+# Outputs — regenerated on each run
+outputs/plots/
+outputs/results/
+outputs/logs/
+
+# MLflow
+mlruns/
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Weights & Biases
+wandb/
+
+# Pytest / coverage
+.pytest_cache/
+htmlcov/
+.coverage
+
+# Environment files
+.env
+.env.*

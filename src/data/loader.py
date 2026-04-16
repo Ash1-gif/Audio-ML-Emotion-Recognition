@@ -187,13 +187,27 @@ def load_all_datasets(
     dfs = []
     if ravdess_dir:
         dfs.append(load_ravdess(ravdess_dir))
-    if cremad_dir:
-        dfs.append(load_cremad(cremad_dir))
+    # Auto detect CREMA-D directly in raw folder
+    if Path(ravdess_dir).glob("*_*.wav"):
+        crema_files = list(Path(ravdess_dir).glob("*_*.wav"))
+        if len(crema_files) > 0:
+            dfs.append(load_cremad(ravdess_dir))
+            logger.info(
+                f"CREMA-D: auto-detected {len(crema_files)} files in {ravdess_dir}"
+            )
 
     if not dfs:
-        raise ValueError("No dataset directories specified.")
+        raise ValueError(
+            "No dataset directories found! Please add RAVDESS/CREMA-D audio files in data/raw folder."
+        )
 
     df = pd.concat(dfs, ignore_index=True)
+
+    if "emotion_id" not in df.columns:
+        raise ValueError(
+            "Loaded datasets have no emotion_id column. Check audio file naming format."
+        )
+
     df = df[df["emotion_id"] >= 0].reset_index(drop=True)
 
     # Deterministic shuffle for reproducibility
@@ -279,11 +293,17 @@ def train_val_test_split(
         from sklearn.model_selection import train_test_split
 
         train, temp = train_test_split(
-            df, test_size=(1 - train_ratio), random_state=random_state, stratify=df["emotion_id"]
+            df,
+            test_size=(1 - train_ratio),
+            random_state=random_state,
+            stratify=df["emotion_id"],
         )
         val_size = val_ratio / (val_ratio + test_ratio)
         val, test = train_test_split(
-            temp, test_size=(1 - val_size), random_state=random_state, stratify=temp["emotion_id"]
+            temp,
+            test_size=(1 - val_size),
+            random_state=random_state,
+            stratify=temp["emotion_id"],
         )
 
     logger.info(

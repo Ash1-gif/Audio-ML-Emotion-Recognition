@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 
 # ─────────────── Individual extractors ───────────────
 
+
 def extract_mfcc(
     waveform: np.ndarray,
     sr: int,
@@ -44,8 +45,12 @@ def extract_mfcc(
         where multiplier is 1, 2, or 3 depending on delta flags.
     """
     mfcc = librosa.feature.mfcc(
-        y=waveform, sr=sr, n_mfcc=n_mfcc,
-        n_fft=n_fft, hop_length=hop_length, n_mels=n_mels
+        y=waveform,
+        sr=sr,
+        n_mfcc=n_mfcc,
+        n_fft=n_fft,
+        hop_length=hop_length,
+        n_mels=n_mels,
     )
     coefficients = [mfcc]
     if include_delta:
@@ -150,6 +155,7 @@ def frame_stats(feature_matrix: np.ndarray) -> np.ndarray:
 
 # ─────────────── Full pipeline ───────────────
 
+
 class AcousticFeatureExtractor:
     """
     Stateless extractor that computes a fixed-length acoustic feature vector.
@@ -205,7 +211,11 @@ class AcousticFeatureExtractor:
 
         # MFCCs
         mfcc = extract_mfcc(
-            waveform, self.sr, self.n_mfcc, self.n_fft, self.hop_length,
+            waveform,
+            self.sr,
+            self.n_mfcc,
+            self.n_fft,
+            self.hop_length,
             include_delta=self.include_delta,
             include_delta_delta=self.include_delta_delta,
         )
@@ -216,17 +226,22 @@ class AcousticFeatureExtractor:
             f0, voiced = extract_pitch(waveform, self.sr, hop_length=self.hop_length)
             f0_clean = np.where(voiced, f0, np.nan)
             voiced_ratio = np.array([voiced.mean()])
-            pitch_stats = np.array([
-                np.nanmean(f0_clean), np.nanstd(f0_clean),
-                np.nanmin(f0_clean) if voiced.any() else 0.0,
-                np.nanmax(f0_clean) if voiced.any() else 0.0,
-                np.nanmedian(f0_clean),
-            ])
+            pitch_stats = np.array(
+                [
+                    np.nanmean(f0_clean),
+                    np.nanstd(f0_clean),
+                    np.nanmin(f0_clean) if voiced.any() else 0.0,
+                    np.nanmax(f0_clean) if voiced.any() else 0.0,
+                    np.nanmedian(f0_clean),
+                ]
+            )
             parts.extend([np.nan_to_num(pitch_stats), voiced_ratio])
 
         # Spectral features
         if self.include_spectral:
-            spec = extract_spectral_features(waveform, self.sr, self.n_fft, self.hop_length)
+            spec = extract_spectral_features(
+                waveform, self.sr, self.n_fft, self.hop_length
+            )
             for feat_arr in spec.values():
                 parts.append(frame_stats(feat_arr))
 
@@ -255,29 +270,48 @@ class AcousticFeatureExtractor:
 
 
 def batch_extract(
-    waveforms: list,
+    file_paths: list,
     sr: int = 16000,
-    n_jobs: int = 4,
+    n_jobs: int = 2,
     **extractor_kwargs,
-) -> np.ndarray:
+) -> tuple[np.ndarray, np.ndarray]:
+    from pathlib import Path
+
     """
-    Extract acoustic features for a list of waveforms in parallel.
+    Extract acoustic features for a list of audio file paths.
 
     Returns:
-        Feature matrix of shape (n_samples, feature_dim).
+        Tuple of (features matrix, labels array)
     """
+    import librosa
     from joblib import Parallel, delayed
 
     extractor = AcousticFeatureExtractor(sr=sr, **extractor_kwargs)
 
-    def _extract(w):
+    def _extract(file_path):
         try:
-            return extractor(w)
-        except Exception as e:
-            logger.warning(f"Feature extraction failed: {e}")
-            return np.zeros(extractor.feature_dim, dtype=np.float32)
+            # Load audio file first
+            w, _ = librosa.load(file_path, sr=sr, mono=True)
+            feat = extractor(w)
 
-    features = Parallel(n_jobs=n_jobs, prefer="threads")(
-        delayed(_extract)(w) for w in waveforms
+            # Extract label from filename CREMA-D format
+            fname = Path(file_path).stem
+            emotion_code = fname.split("_")[2]
+            label_map = {"NEU": 0, "HAP": 1, "SAD": 2, "ANG": 3, "FEA": 4, "DIS": 5}
+            label = label_map.get(emotion_code, -1)
+
+            return feat, label
+        except Exception as e:
+            logger.warning(f"Feature extraction failed for {file_path}: {e}")
+            return np.zeros(extractor.feature_dim, dtype=np.float32), -1
+
+    results = Parallel(n_jobs=n_jobs, prefer="threads")(
+        delayed(_extract)(f) for f in file_paths
     )
-    return np.array(features, dtype=np.float32)
+
+    features = np.array([r[0] for r in results], dtype=np.float32)
+    labels = np.array([r[1] for r in results], dtype=np.int32)
+
+    # Filter out failed samples
+    valid = labels >= 0
+    return features[valid], labels[valid]
