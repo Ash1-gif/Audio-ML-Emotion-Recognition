@@ -69,23 +69,42 @@ def load_config(config_path: str = "configs/config.yaml") -> ConfigDict:
     return config
 
 
+def _find_env_target(
+    node: dict, name: str
+) -> Optional[tuple[dict, str, str]]:
+    """Find the existing leaf with the longest matching key at each level."""
+    keys = (key for key in node if isinstance(key, str))
+    for key in sorted(keys, key=len, reverse=True):
+        normalized = key.casefold()
+        value = node[key]
+        if isinstance(value, dict):
+            nested_prefix = f"{normalized}_"
+            if name.startswith(nested_prefix):
+                target = _find_env_target(value, name[len(nested_prefix):])
+                if target is not None:
+                    target_node, leaf, path = target
+                    return target_node, leaf, f"{key}.{path}"
+        elif name == normalized:
+            return node, key, key
+    return None
+
+
 def _apply_env_overrides(config: ConfigDict, prefix: str = "APP") -> None:
     """
-    Override config values from environment variables.
-    Format: APP_AUDIO_SAMPLE_RATE=22050 overrides config.audio.sample_rate
+    Override existing config values from environment variables.
+    Format: APP_AUDIO_SAMPLE_RATE=22050 overrides config.audio.sample_rate.
+    Keys match case-insensitively, including underscores in YAML keys. Prefer
+    the longest matching existing key at each level and ignore unknown paths.
     """
     for key, value in os.environ.items():
         if not key.startswith(f"{prefix}_"):
             continue
-        parts = key[len(prefix) + 1:].lower().split("_")
-        node = config
-        for part in parts[:-1]:
-            if part not in node:
-                node[part] = ConfigDict()
-            node = node[part]
+        target = _find_env_target(config, key[len(prefix) + 1:].casefold())
+        if target is None:
+            continue
+        node, leaf, path = target
         # Type coercion
-        leaf = parts[-1]
-        original = node.get(leaf)
+        original = node[leaf]
         if isinstance(original, bool):
             node[leaf] = value.lower() in ("1", "true", "yes")
         elif isinstance(original, int):
@@ -94,7 +113,7 @@ def _apply_env_overrides(config: ConfigDict, prefix: str = "APP") -> None:
             node[leaf] = float(value)
         else:
             node[leaf] = value
-        logger.debug(f"Config override: {'.'.join(parts)} = {value}")
+        logger.debug("Config override: %s", path)
 
 
 def save_config(config: ConfigDict, output_path: str) -> None:
